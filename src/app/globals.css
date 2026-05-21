@@ -1,0 +1,37 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --eti-primary: #1853e6;
+  --eti-primary-dark: #0c2a6e;
+}
+
+* { box-sizing: border-box; }
+
+html, body { height: 100%; margin: 0; padding: 0; background: #f8fafc; color: #0f172a; }
+
+button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--eti-primary);
+  outline-offset: 2px;
+}
+
+/* Animación de splash/loader */
+@keyframes etiPulse {
+  0%, 100% { opacity: 0.6; transform: scale(0.96); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+.eti-pulse { animation: etiPulse 1.4s ease-in-out infinite; }
+
+/* Tabla compacta para POS */
+.eti-tbl { width: 100%; border-collapse: collapse; font-size: 0.875rem; }
+.eti-tbl th, .eti-tbl td { padding: 0.5rem 0.75rem; border-bottom: 1px solid #e2e8f0; text-align: left; }
+.eti-tbl th { background: #f1f5f9; font-weight: 600; }
+
+/* Print styles (POS térmica) */
+@media print {
+  body { background: white; }
+  .no-print { display: none !important; }
+  .pos-receipt { width: 80mm; font-family: 'Courier New', monospace; font-size: 12px; }
+}

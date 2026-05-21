@@ -1,0 +1,225 @@
+rules_version = '2';
+
+// ============================================================
+// ETI Multiempresa — Firestore Security Rules
+// Tenant isolation estricto. Deny-by-default.
+// ============================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Helpers ----------
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid != null;
+    }
+
+    function uid() { return request.auth.uid; }
+
+    // ¿El usuario es miembro activo de la empresa cid?
+    function isMember(cid) {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/companies/$(cid)/members/$(uid()));
+    }
+
+    function memberDoc(cid) {
+      return get(/databases/$(database)/documents/companies/$(cid)/members/$(uid())).data;
+    }
+
+    function memberRole(cid) {
+      return memberDoc(cid).role;
+    }
+
+    function isActiveMember(cid) {
+      return isMember(cid) && memberDoc(cid).isActive == true;
+    }
+
+    function isCompanyAdmin(cid) {
+      return isActiveMember(cid) && memberRole(cid) == 'admin';
+    }
+
+    function isCompanyOwner(cid) {
+      return isActiveMember(cid) && memberRole(cid) == 'owner';
+    }
+
+    function canManageCompany(cid) {
+      return isCompanyOwner(cid) || isCompanyAdmin(cid);
+    }
+
+    // Validación de campos comunes
+    function hasRequiredAuditFields(data) {
+      return data.keys().hasAll(['createdAt', 'updatedAt'])
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidString(v, maxLen) {
+      return v is string && v.size() > 0 && v.size() <= maxLen;
+    }
+
+    // ---------- /users/{uid} — perfil global ----------
+    // Cada usuario controla su propio perfil. companyIds es array de empresas a las que pertenece.
+    match /users/{userId} {
+      allow read: if isSignedIn() && uid() == userId;
+      allow create: if isSignedIn()
+        && uid() == userId
+        && request.resource.data.keys().hasAll(['email', 'createdAt', 'updatedAt'])
+        && isValidString(request.resource.data.email, 200);
+      allow update: if isSignedIn()
+        && uid() == userId
+        // No permitir auto-promoción global desde el cliente
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['superAdmin']);
+      allow delete: if false; // Soft delete vía campo deletedAt
+    }
+
+    // ---------- /companies/{cid} ----------
+    match /companies/{cid} {
+      // Lectura: solo miembros activos
+      allow read: if isActiveMember(cid);
+
+      // Crear empresa: cualquier usuario autenticado puede crear UNA empresa
+      // (la lógica de "primer miembro = owner" la hace una Cloud Function)
+      allow create: if isSignedIn()
+        && request.resource.data.ownerUid == uid()
+        && isValidString(request.resource.data.name, 200)
+        && hasRequiredAuditFields(request.resource.data);
+
+      // Actualizar: solo owner/admin
+      allow update: if canManageCompany(cid)
+        && request.resource.data.ownerUid == resource.data.ownerUid; // no se cambia owner desde cliente
+
+      // Borrar: nunca desde cliente (soft delete con deletedAt)
+      allow delete: if false;
+
+      // -------- Members (subcolección) --------
+      match /members/{memberUid} {
+        // Cualquier miembro puede leer la lista de miembros de su empresa
+        allow read: if isActiveMember(cid);
+
+        // Crear el primer miembro (owner) — la Cloud Function setea esto
+        // Los demás miembros: solo owner/admin
+        allow create: if isSignedIn()
+          && (
+            // Self-creación solo si es el owner que recién creó la empresa
+            (memberUid == uid()
+              && get(/databases/$(database)/documents/companies/$(cid)).data.ownerUid == uid()
+              && request.resource.data.role == 'owner')
+            || canManageCompany(cid)
+          )
+          && request.resource.data.role in ['owner', 'admin', 'supervisor', 'cashier', 'seller', 'warehouse', 'accountant', 'viewer']
+          && request.resource.data.isActive == true;
+
+        allow update: if canManageCompany(cid)
+          // El owner no puede ser degradado por un admin
+          && !(resource.data.role == 'owner' && !isCompanyOwner(cid));
+
+        allow delete: if false; // Desactivar con isActive=false
+      }
+
+      // -------- Catálogos (subcolecciones tenant) --------
+      // Reglas genéricas: cualquier miembro activo lee; escribir requiere permiso del rol.
+      match /branches/{id}     { allow read: if isActiveMember(cid); allow write: if canManageCompany(cid); }
+      match /warehouses/{id}   { allow read: if isActiveMember(cid); allow write: if canManageCompany(cid); }
+      match /categories/{id}   { allow read: if isActiveMember(cid); allow write: if canManageCompany(cid); }
+      match /units/{id}        { allow read: if isActiveMember(cid); allow write: if canManageCompany(cid); }
+      match /paymentMethods/{id} { allow read: if isActiveMember(cid); allow write: if canManageCompany(cid); }
+      match /taxes/{id}        { allow read: if isActiveMember(cid); allow write: if canManageCompany(cid); }
+
+      match /products/{id} {
+        allow read: if isActiveMember(cid);
+        allow create, update: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'warehouse'];
+        allow delete: if false;
+      }
+
+      match /customers/{id} {
+        allow read: if isActiveMember(cid);
+        allow create, update: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'seller', 'cashier'];
+        allow delete: if false;
+      }
+
+      match /suppliers/{id} {
+        allow read: if isActiveMember(cid);
+        allow write: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'warehouse', 'accountant'];
+      }
+
+      match /sales/{id} {
+        allow read: if isActiveMember(cid);
+        allow create: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'cashier', 'seller'];
+        // Las ventas se anulan con notas crédito, NO con update/delete arbitrario
+        allow update: if canManageCompany(cid)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voidedAt', 'voidedBy', 'voidReason', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /purchases/{id} {
+        allow read: if isActiveMember(cid);
+        allow create, update: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'warehouse', 'accountant'];
+        allow delete: if false;
+      }
+
+      match /stockMovements/{id} {
+        allow read: if isActiveMember(cid);
+        allow create: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'warehouse', 'cashier'];
+        allow update, delete: if false; // Inmutable, audit trail
+      }
+
+      match /inventory/{id} { // saldos por bodega/producto
+        allow read: if isActiveMember(cid);
+        allow write: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'warehouse'];
+      }
+
+      match /cashSessions/{id} { // apertura y cierre de caja
+        allow read: if isActiveMember(cid);
+        allow create, update: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'cashier'];
+        allow delete: if false;
+      }
+
+      match /receivables/{id} { // cartera
+        allow read: if isActiveMember(cid);
+        allow write: if isActiveMember(cid)
+          && memberRole(cid) in ['owner', 'admin', 'supervisor', 'accountant', 'cashier'];
+      }
+
+      match /budgets/{id} { // presupuestos de venta
+        allow read: if isActiveMember(cid);
+        allow write: if canManageCompany(cid);
+      }
+
+      match /config/{docId} {
+        allow read: if isActiveMember(cid);
+        allow write: if canManageCompany(cid);
+      }
+
+      // Audit trail (history) — solo lectura por owner/admin
+      match /history/{id} {
+        allow read: if canManageCompany(cid);
+        allow create: if isActiveMember(cid);
+        allow update, delete: if false;
+      }
+    }
+
+    // ---------- /apiKeys/{keyId} — integraciones externas ----------
+    // Las API keys son emitidas y validadas SOLO por backend (Cloud Functions/Route handlers).
+    // El cliente NUNCA las lee ni escribe directamente.
+    match /apiKeys/{keyId} {
+      allow read, write: if false;
+    }
+
+    // ---------- /counters/{id} — contadores atómicos (consecutivos) ----------
+    // Manejados por transacciones desde Cloud Functions, no por el cliente.
+    match /counters/{id} {
+      allow read, write: if false;
+    }
+
+    // ---------- Catch-all: deny by default ----------
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

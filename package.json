@@ -1,0 +1,36 @@
+{
+  "name": "eti-multiempresa",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ETI Multiempresa — POS multi-tenant para retail, farmacias, ferreterías y más",
+  "scripts": {
+    "dev": "next dev -p 9002",
+    "build": "next build",
+    "start": "next start -p 9002",
+    "lint": "next lint",
+    "deploy": "firebase deploy",
+    "deploy:rules": "firebase deploy --only firestore:rules,firestore:indexes,storage",
+    "deploy:functions": "firebase deploy --only functions",
+    "deploy:hosting": "firebase deploy --only apphosting",
+    "emulators": "firebase emulators:start"
+  },
+  "dependencies": {
+    "firebase": "^11.10.0",
+    "next": "15.1.11",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.7.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
